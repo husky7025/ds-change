@@ -7,6 +7,8 @@
    - [v5 수정] 출장 기간 안으로 교체되는 오류, 자동 배정의 "제한 없음" 무시 수정
    - [v5 수정] 교과군 판별 보강, 과목명의 숫자(과2·제2 등)를 반으로 읽는 오류 수정
    - [v5 수정] 이어지는 수업 표시(│, ▽)를 앞 교시 수업으로 처리
+   - [v7 수정] 하루 결강(연가·출장 등)이면 같은 날 뒤 교시로 맞교환하지 않음
+   - [v7 수정] 연속 수업 검사에 이미 배정한 교체·보강 칸을 함께 셈
    ═══════════════════════════════════════════════════════════════ */
 
 const DAY_IDX = { "월": 1, "화": 2, "수": 3, "목": 4, "금": 5 };
@@ -260,13 +262,15 @@ function isTeacherFree(scheduleIndex, teacher, day, period) {
   return !(scheduleIndex[teacher] && scheduleIndex[teacher][day] && scheduleIndex[teacher][day][period]);
 }
 
-/* 연속수업 체크 (대장 없음) */
-function checkConsecutive(scheduleIndex, teacher, addDay, addPeriod, removeDay, removePeriod, limit) {
+/* 연속수업 체크 (대장 없음)
+   extraPeriods: 같은 날 이미 배정된 교체·보강 교시 (원래 시간표에 없는 수업도 연속으로 센다) */
+function checkConsecutive(scheduleIndex, teacher, addDay, addPeriod, removeDay, removePeriod, limit, extraPeriods) {
   if (!limit || limit <= 0) return false;
   const dayPeriods = (scheduleIndex[teacher] && scheduleIndex[teacher][addDay]) || {};
   const periods = Object.keys(dayPeriods).map(Number).filter(function(p) {
     return !(addDay === removeDay && p === removePeriod);
   });
+  (extraPeriods || []).forEach(function(p) { if (periods.indexOf(p) < 0) periods.push(p); });
   if (periods.indexOf(addPeriod) < 0) periods.push(addPeriod);
 
   // 새로 추가되는 교시(addPeriod)를 포함하는 연속 수업 길이 계산
@@ -277,6 +281,14 @@ function checkConsecutive(scheduleIndex, teacher, addDay, addPeriod, removeDay, 
   while (periods.indexOf(pNext) >= 0) { count++; pNext++; }
 
   return count >= limit;
+}
+
+/* 배정 기록(assignedSlots)에서 그 교사가 그날 맡게 된 교시 목록 */
+function assignedPeriodsOn(assignedSlots, teacher, dateStr) {
+  const slots = (assignedSlots && assignedSlots[teacher]) || {};
+  const prefix = dateStr + '_';
+  return Object.keys(slots).filter(function(k) { return slots[k] && k.indexOf(prefix) === 0; })
+    .map(function(k) { return parseInt(k.slice(prefix.length), 10); });
 }
 
 function buildGridData(teacherLessons) {
@@ -293,13 +305,34 @@ function buildGridData(teacherLessons) {
   return grid;
 }
 
-/* 교체/보강 탐색 (대장 제외 버전) */
-function searchScheduleLocal(scheduleIndex, scheduleList, allTeachers, targetTeacher, targetDay, targetPeriod, consecutiveLimit, isSwap, isSub, subTargetTeacher) {
+/* 이름이 명단에 있는지 확인해 비슷한 이름을 알려 준다. 있으면 "" */
+function teacherNameProblem(allTeachers, name) {
+  if (allTeachers.indexOf(name) >= 0) return "";
+  const similar = allTeachers.filter(function(t) {
+    return name && (t.indexOf(name) >= 0 || name.indexOf(t) >= 0 || t.charAt(0) === name.charAt(0));
+  }).slice(0, 8);
+  return "'" + name + "' 선생님을 시간표에서 찾을 수 없습니다. 이름을 확인해 주세요." +
+    (similar.length ? " (비슷한 이름: " + similar.join(", ") + ")" : "");
+}
+
+/* 그 시간에 수업이 없을 때: 이름이 틀렸는지, 그날 수업이 몇 교시에 있는지 알려 준다 */
+function describeMissingLesson(scheduleList, allTeachers, teacher, day, period) {
+  const nameProblem = teacherNameProblem(allTeachers, teacher);
+  if (nameProblem) return nameProblem;
+  const periods = scheduleList.filter(function(s) { return s.teacher === teacher && s.day === day; })
+    .map(function(s) { return s.period; }).sort(function(a, b) { return a - b; });
+  return teacher + " 선생님은 " + day + "요일 " + period + "교시에 수업이 없습니다. " +
+    (periods.length ? day + "요일 수업: " + periods.join("·") + "교시" : day + "요일에는 수업이 없습니다.");
+}
+
+/* 교체/보강 탐색 (대장 제외 버전)
+   excludeSameDay: 하루 전체 결강(연가·출장·병가 등)이면 true → 같은 날 다른 교시로는 맞교환하지 않는다 */
+function searchScheduleLocal(scheduleIndex, scheduleList, allTeachers, targetTeacher, targetDay, targetPeriod, consecutiveLimit, isSwap, isSub, subTargetTeacher, excludeSameDay) {
   const targetLesson = scheduleList.find(function(s) {
     return s.day === targetDay && s.period === targetPeriod && s.teacher === targetTeacher;
   });
   if (!targetLesson) {
-    return { success: false, message: "선택하신 시간에 해당 교사의 수업이 없습니다. (데이터: " + targetDay + " " + targetPeriod + "교시)" };
+    return { success: false, message: describeMissingLesson(scheduleList, allTeachers, targetTeacher, targetDay, targetPeriod) };
   }
   const targetClass = targetLesson.pureClass || targetLesson.className;
   const targetCategory = deduceSubjectCategory(targetLesson.className || targetLesson.subject);
@@ -317,7 +350,7 @@ function searchScheduleLocal(scheduleIndex, scheduleList, allTeachers, targetTea
         const dayB = lesson.day;
         const periodB = lesson.period;
         const candidateDayNum = DAY_IDX[dayB] || 0;
-        let isFutureOption = (candidateDayNum === targetDayNum) ? (periodB > targetPeriod) : true;
+        let isFutureOption = (candidateDayNum === targetDayNum) ? (!excludeSameDay && periodB > targetPeriod) : true;
         if (isFutureOption) {
           const isBFreeAtTarget = isTeacherFree(scheduleIndex, teacherB, targetDay, targetPeriod);
           const isAFreeAtCandidate = isTeacherFree(scheduleIndex, targetTeacher, dayB, periodB);
@@ -609,8 +642,11 @@ function getTripSwapCandidatesForLesson(scheduleIndex, scheduleList, lesson, tri
       }
 
       if (consecutiveLimit > 0) {
-        if (checkConsecutive(scheduleIndex, teacherB, targetDay, targetPeriod, dayB, periodB, consecutiveLimit)) return;
-        if (checkConsecutive(scheduleIndex, targetTeacher, dayB, periodB, targetDay, targetPeriod, consecutiveLimit)) return;
+        // 출장일과 교체일은 늘 다른 날이므로 빠지는 수업은 없고, 이미 배정한 칸만 더한다
+        if (checkConsecutive(scheduleIndex, teacherB, targetDay, targetPeriod, '', 0, consecutiveLimit,
+          assignedPeriodsOn(assignedSlots, teacherB, targetDateStr))) return;
+        if (checkConsecutive(scheduleIndex, targetTeacher, dayB, periodB, '', 0, consecutiveLimit,
+          assignedPeriodsOn(assignedSlots, targetTeacher, dateB))) return;
       }
 
       const parsedB = splitClassName(lessonB.className);
@@ -654,7 +690,8 @@ function getTripCandidatesForLesson(scheduleIndex, allTeachers, lesson, teacherS
     const slotKey = lesson.date + '_' + lesson.period;
     if (assignedSlots && assignedSlots[tName] && assignedSlots[tName][slotKey]) return;
 
-    if (consecutiveLimit > 0 && checkConsecutive(scheduleIndex, tName, lesson.day, lesson.period, '', 0, consecutiveLimit)) {
+    if (consecutiveLimit > 0 && checkConsecutive(scheduleIndex, tName, lesson.day, lesson.period, '', 0, consecutiveLimit,
+        assignedPeriodsOn(assignedSlots, tName, lesson.date))) {
       return;
     }
 
@@ -896,5 +933,5 @@ function buildTripWeekComparison(scheduleList, tripLessons, assignments, teacher
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { deduceSubjectCategory, buildTeacherSubjectMap, parseCSV, parseSheetValues, buildScheduleIndex, isTeacherFree, checkConsecutive,
     searchScheduleLocal, findCommonFreeTimeLocal, simulateSwapLocal, simulateSubstituteLocal,
-    getTeacherTimetableLocal, extractClassName, splitClassName, buildGridData, getTripLessonsForDates, analyzeClassContinuity, getTripCandidatesForLesson, autoAssignTripSubstitutes, getTripSwapCandidatesForLesson, buildTripWeekComparison, getBlockedReason, getCalendarEvents, gradeOfClass, setNeisCalendar, setSchoolCalendar, parseSchoolCalendar };
+    getTeacherTimetableLocal, extractClassName, splitClassName, buildGridData, getTripLessonsForDates, analyzeClassContinuity, getTripCandidatesForLesson, autoAssignTripSubstitutes, getTripSwapCandidatesForLesson, buildTripWeekComparison, getBlockedReason, getCalendarEvents, gradeOfClass, assignedPeriodsOn, teacherNameProblem, describeMissingLesson, setNeisCalendar, setSchoolCalendar, parseSchoolCalendar };
 }

@@ -1579,7 +1579,7 @@
     </div>
   </div>
 
-  <script src="engine.js?v=20261105_v6f"></script>
+  <script src="engine.js?v=20261206_v7"></script>
   <script>
 /* ═══════════════════════════════════════════════════════════════
    데이터 레이어 (Google Sheets 실시간 연동 v2.0)
@@ -2032,10 +2032,16 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
       var isSwap = document.getElementById('chkSwap').checked;
       var isSub = document.getElementById('chkSubstitute').checked;
       var subTargetTeacher = document.getElementById('subTargetTeacher').value.trim();
+      // '기타'가 아니면(연가·출장·병가 등) 하루 종일 자리에 없으므로 같은 날 다른 교시와는 바꾸지 않는다
+      var excludeSameDay = document.getElementById('reasonSelect').value !== '수업 교체 처리';
 
       if (!teacher) { alert("기준 교사명을 입력해주세요."); return; }
       if (!isSwap && !isSub) { alert("수업 교체 또는 보강 탐색 중 하나 이상을 선택해주세요."); return; }
       if (!GB.scheduleList.length) { alert("시간표 데이터를 불러오는 중입니다. 잠시 후 다시 시도해주세요."); return; }
+      if (isSub && subTargetTeacher) {
+        var subNameProblem = teacherNameProblem(GB.allTeachers, subTargetTeacher);
+        if (subNameProblem) { alert("[지정 보강 교사] " + subNameProblem); return; }
+      }
 
       document.getElementById('initialPlaceholder').style.display = 'block';
       document.getElementById('initialPlaceholder').innerHTML = "<div class='icon'>⏳</div><p>시간표 검증 및 가능 여부 계산 중...</p>";
@@ -2046,7 +2052,7 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
 
       try {
         var res = searchScheduleLocal(GB.scheduleIndex, GB.scheduleList, GB.allTeachers,
-          teacher, day, period, consecutiveLimit, isSwap, isSub, subTargetTeacher);
+          teacher, day, period, consecutiveLimit, isSwap, isSub, subTargetTeacher, excludeSameDay);
         renderSearchResults(res);
       } catch (err) {
         document.getElementById('initialPlaceholder').innerHTML = "<div class='icon'>⚠️</div><p style='color:red;'>오류 발생: " + escapeHtml(err.message) + "</p>";
@@ -2917,6 +2923,8 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
           alert("시간표 데이터를 불러오는 중입니다. 잠시 후 다시 시도해주세요.");
           return;
         }
+        var nameProblem = teacherNameProblem(GB.allTeachers, teacher);
+        if (nameProblem) { alert(nameProblem); return; }
 
         var dateList = getSchoolDatesBetween(startDate, endDate);
         if (dateList.length === 0) {
