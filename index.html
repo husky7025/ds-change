@@ -5,8 +5,11 @@
   <base target="_top">
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; font-src 'self' data: https://cdn.jsdelivr.net; img-src 'self' data: blob:; connect-src 'self' https://docs.google.com https://*.googleusercontent.com; object-src 'none'; base-uri 'self'; form-action 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="description" content="대전동산고 결보강(수업 교체·보강) 시간표 자동 탐색과 계획서 작성">
   <title>수업(교체ㆍ보강) 계획서</title>
-  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" integrity="sha384-GIdEBaqGN9mNkDkMkzMHW8EKUqtpPIe/sLj1X7DIrnc9uPtLROJgmuDlh+3rBw0j" crossorigin="anonymous">
   <style>
     /* ═══════════════════════════════
        기본 리셋 & 변수
@@ -1096,7 +1099,7 @@
       .pdf-form-table tr.top-info-row.reason-row td { border-bottom: 0.2mm solid #000 !important; }
     }
 </style>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js" integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG" crossorigin="anonymous"></script>
 </head>
 <body>
 
@@ -1177,7 +1180,7 @@
 
         <div class="form-group">
           <label>결강/교체 교시</label>
-          <div class="period-grid">
+          <div class="period-grid" id="periodGrid">
             <button class="period-btn" onclick="selectPeriod(this, 1)">1</button>
             <button class="period-btn active" onclick="selectPeriod(this, 2)">2</button>
             <button class="period-btn" onclick="selectPeriod(this, 3)">3</button>
@@ -1579,7 +1582,7 @@
     </div>
   </div>
 
-  <script src="engine.js?v=20261206_v7"></script>
+  <script src="engine.js?v=20261206_v8"></script>
   <script>
 /* ═══════════════════════════════════════════════════════════════
    데이터 레이어 (Google Sheets 실시간 연동 v2.0)
@@ -1614,7 +1617,43 @@ function rebuildEngine(csvText) {
   GB.scheduleIndex = buildScheduleIndex(scheduleList);
   GB.allTeachers = (data[3] || []).slice(2).map(function(t) { return String(t || "").trim(); }).filter(Boolean);
   GB.loaded = true;
+  setMaxPeriod(maxPeriodOf(scheduleList));
+  renderPeriodButtons();
   populateTeacherDatalist(GB.allTeachers);
+}
+
+/* 시간표에 8교시 이상이 있으면 교시 버튼을 늘린다 (1~7교시 버튼은 그대로 둔다) */
+function renderPeriodButtons() {
+  var grid = document.getElementById('periodGrid');
+  if (!grid) return;
+  var max = getMaxPeriod();
+  var buttons = grid.querySelectorAll('.period-btn');
+  for (var p = buttons.length + 1; p <= max; p++) {
+    var btn = document.createElement('button');
+    btn.className = 'period-btn';
+    btn.textContent = String(p);
+    btn.setAttribute('onclick', 'selectPeriod(this, ' + p + ')');
+    grid.appendChild(btn);
+  }
+  for (var q = buttons.length; q > Math.max(7, max); q--) {
+    grid.removeChild(buttons[q - 1]);
+  }
+  grid.style.gridTemplateColumns = 'repeat(' + Math.max(7, max) + ', 1fr)';
+}
+
+/* 시간 제한이 지나면 요청을 실제로 끊는 fetch */
+function fetchWithTimeout(url, timeoutMs) {
+  var controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var timer = setTimeout(function() { if (controller) controller.abort(); }, timeoutMs || 6000);
+  var fetchUrl = url + (url.indexOf("?") >= 0 ? "&" : "?") + "ts=" + Date.now();
+  return fetch(fetchUrl, controller ? { signal: controller.signal } : undefined).then(function(r) {
+    clearTimeout(timer);
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return r;
+  }, function(err) {
+    clearTimeout(timer);
+    throw (err && err.name === 'AbortError') ? new Error("Timeout: " + url) : err;
+  });
 }
 
 function populateTeacherDatalist(teachers) {
@@ -1667,14 +1706,15 @@ function decodeCSVBuffer(buf) {
 }
 
 /* 수업 없는 날: 나이스 자동 일정 + 학교가 직접 적은 일정 */
+/* 학사일정을 다 받기 전에 탐색하면 휴일 제외가 빠지므로, 탐색은 GB.calendarPromise가 끝난 뒤에 한다 */
 function loadSchoolCalendar() {
   function afterLoad() {
     updateDataBanner();
     updateDateNotice();
   }
 
-  fetch("neis-calendar.json?ts=" + Date.now()).then(function(r) {
-    if (!r.ok) throw new Error("HTTP " + r.status);
+  GB.calendarReady = false;
+  var neisDone = fetchWithTimeout("neis-calendar.json", 6000).then(function(r) {
     return r.json();
   }).then(function(data) {
     setNeisCalendar(data.dates);
@@ -1687,8 +1727,7 @@ function loadSchoolCalendar() {
   var url = GOOGLE_SHEET_CONFIG.sheetId
     ? "https://docs.google.com/spreadsheets/d/" + GOOGLE_SHEET_CONFIG.sheetId + "/gviz/tq?tqx=out:csv&sheet=" + encodeURIComponent("학사일정")
     : "school-calendar.csv";
-  fetch(url + (url.indexOf("?") >= 0 ? "&" : "?") + "ts=" + Date.now()).then(function(r) {
-    if (!r.ok) throw new Error("HTTP " + r.status);
+  var schoolDone = fetchWithTimeout(url, 6000).then(function(r) {
     return r.text();
   }).then(function(text) {
     var dates = parseSchoolCalendar(text);
@@ -1699,6 +1738,21 @@ function loadSchoolCalendar() {
   }).catch(function(err) {
     console.warn("School calendar load failed:", err);
   });
+
+  GB.calendarPromise = Promise.all([neisDone, schoolDone]).then(function() {
+    GB.calendarReady = true;
+  });
+}
+
+/* 학사일정을 받는 중이면 끝난 뒤에 fn을 다시 실행한다. 지금 바로 진행해도 되면 true */
+function runAfterCalendar(fn, placeholderEl) {
+  if (GB.calendarReady || !GB.calendarPromise) return true;
+  if (placeholderEl) {
+    placeholderEl.style.display = 'block';
+    placeholderEl.innerHTML = "<div class='icon'>⏳</div><p>학사일정(공휴일·행사)을 불러오는 중입니다...</p>";
+  }
+  GB.calendarPromise.then(function() { fn(); });
+  return false;
 }
 
 function loadTimetableOnStart(isManual) {
@@ -1714,18 +1768,7 @@ function loadTimetableOnStart(isManual) {
   }
 
   function fetchBuffer(url, timeoutMs) {
-    return new Promise(function(resolve, reject) {
-      var timer = setTimeout(function() { reject(new Error("Timeout: " + url)); }, timeoutMs || 6000);
-      var fetchUrl = url + (url.indexOf("?") >= 0 ? "&" : "?") + "ts=" + Date.now();
-      fetch(fetchUrl).then(function(r) {
-        clearTimeout(timer);
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.arrayBuffer();
-      }).then(resolve).catch(function(err) {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
+    return fetchWithTimeout(url, timeoutMs).then(function(r) { return r.arrayBuffer(); });
   }
 
   // 1순위: 구글 스프레드시트 실시간 CSV
@@ -1890,12 +1933,20 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
       document.getElementById('calendarUpdated').textContent = GB.neisUpdated ? "나이스 갱신: " + GB.neisUpdated : "";
     }
 
+    function localDateStr(d) {
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
     function updateDateNotice() {
       var el = document.getElementById('dateNotice');
       var dateVal = document.getElementById('targetDate').value;
       var reason = dateVal ? getBlockedReason(dateVal) : "";
-      el.hidden = !reason;
-      el.textContent = reason ? "⚠️ 이 날은 " + reason + "입니다. 수업이 있는 날인지 확인해 주세요." : "";
+      var isPast = dateVal && dateVal < localDateStr(new Date());
+      var msgs = [];
+      if (reason) msgs.push("⚠️ 이 날은 " + reason + "입니다. 수업이 있는 날인지 확인해 주세요.");
+      if (isPast) msgs.push("⚠️ 지난 날짜입니다. 이미 처리한 결보강을 기록할 때만 쓰세요. 교체 날짜도 지난 날이 나올 수 있습니다.");
+      el.hidden = !msgs.length;
+      el.textContent = msgs.join(" ");
     }
 
     function onDateChanged(dateVal) {
@@ -2042,6 +2093,7 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
         var subNameProblem = teacherNameProblem(GB.allTeachers, subTargetTeacher);
         if (subNameProblem) { alert("[지정 보강 교사] " + subNameProblem); return; }
       }
+      if (!runAfterCalendar(searchSchedule, document.getElementById('initialPlaceholder'))) return;
 
       document.getElementById('initialPlaceholder').style.display = 'block';
       document.getElementById('initialPlaceholder').innerHTML = "<div class='icon'>⏳</div><p>시간표 검증 및 가능 여부 계산 중...</p>";
@@ -2619,7 +2671,7 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
       });
       html += "</tr>";
 
-      for (var p = 1; p <= 7; p++) {
+      for (var p = 1; p <= getMaxPeriod(); p++) {
         html += "<tr><td>" + p + "</td>";
         days.forEach(function(d) {
           var rawText = (ttData[d] && ttData[d][p]) ? ttData[d][p] : "-";
@@ -2925,6 +2977,7 @@ var dayMap = { 0: "일", 1: "월", 2: "화", 3: "수", 4: "목", 5: "금", 6: "�
         }
         var nameProblem = teacherNameProblem(GB.allTeachers, teacher);
         if (nameProblem) { alert(nameProblem); return; }
+        if (!runAfterCalendar(loadTripLessons)) return;
 
         var dateList = getSchoolDatesBetween(startDate, endDate);
         if (dateList.length === 0) {

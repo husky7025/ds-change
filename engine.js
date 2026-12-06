@@ -9,9 +9,21 @@
    - [v5 수정] 이어지는 수업 표시(│, ▽)를 앞 교시 수업으로 처리
    - [v7 수정] 하루 결강(연가·출장 등)이면 같은 날 뒤 교시로 맞교환하지 않음
    - [v7 수정] 연속 수업 검사에 이미 배정한 교체·보강 칸을 함께 셈
+   - [v8 수정] 최대 교시를 시간표에서 읽음 (8교시 이상도 표시·탐색)
    ═══════════════════════════════════════════════════════════════ */
 
 const DAY_IDX = { "월": 1, "화": 2, "수": 3, "목": 4, "금": 5 };
+
+/* 하루 최대 교시: 기본 7, 시간표에 더 늦은 교시가 있으면 그만큼 늘린다 */
+const DEFAULT_MAX_PERIOD = 7;
+let MAX_PERIOD = DEFAULT_MAX_PERIOD;
+function maxPeriodOf(scheduleList) {
+  let max = DEFAULT_MAX_PERIOD;
+  (scheduleList || []).forEach(function(s) { if (s.period > max) max = s.period; });
+  return max;
+}
+function setMaxPeriod(n) { MAX_PERIOD = Math.max(DEFAULT_MAX_PERIOD, parseInt(n, 10) || DEFAULT_MAX_PERIOD); }
+function getMaxPeriod() { return MAX_PERIOD; }
 
 function extractClassName(text) {
   const t = String(text || "").trim();
@@ -295,7 +307,7 @@ function buildGridData(teacherLessons) {
   const grid = {};
   ["월", "화", "수", "목", "금"].forEach(function(d) {
     grid[d] = {};
-    for (let p = 1; p <= 7; p++) grid[d][p] = "-";
+    for (let p = 1; p <= MAX_PERIOD; p++) grid[d][p] = "-";
   });
   teacherLessons.forEach(function(lesson) {
     if (grid[lesson.day] && grid[lesson.day][lesson.period] !== undefined) {
@@ -433,7 +445,7 @@ function findCommonFreeTimeLocal(scheduleIndex, teacherNames) {
   }
   const commonFreeTimes = [];
   ["월", "화", "수", "목", "금"].forEach(function(d) {
-    for (let p = 1; p <= 7; p++) {
+    for (let p = 1; p <= MAX_PERIOD; p++) {
       const allFree = teacherNames.every(function(tName) { return isTeacherFree(scheduleIndex, tName, d, p); });
       if (allFree) commonFreeTimes.push({ day: d, period: p });
     }
@@ -933,5 +945,5 @@ function buildTripWeekComparison(scheduleList, tripLessons, assignments, teacher
 if (typeof module !== "undefined" && module.exports) {
   module.exports = { deduceSubjectCategory, buildTeacherSubjectMap, parseCSV, parseSheetValues, buildScheduleIndex, isTeacherFree, checkConsecutive,
     searchScheduleLocal, findCommonFreeTimeLocal, simulateSwapLocal, simulateSubstituteLocal,
-    getTeacherTimetableLocal, extractClassName, splitClassName, buildGridData, getTripLessonsForDates, analyzeClassContinuity, getTripCandidatesForLesson, autoAssignTripSubstitutes, getTripSwapCandidatesForLesson, buildTripWeekComparison, getBlockedReason, getCalendarEvents, gradeOfClass, assignedPeriodsOn, teacherNameProblem, describeMissingLesson, setNeisCalendar, setSchoolCalendar, parseSchoolCalendar };
+    getTeacherTimetableLocal, extractClassName, splitClassName, buildGridData, getTripLessonsForDates, analyzeClassContinuity, getTripCandidatesForLesson, autoAssignTripSubstitutes, getTripSwapCandidatesForLesson, buildTripWeekComparison, getBlockedReason, getCalendarEvents, gradeOfClass, maxPeriodOf, setMaxPeriod, getMaxPeriod, normalizeClassroom, assignedPeriodsOn, teacherNameProblem, describeMissingLesson, setNeisCalendar, setSchoolCalendar, parseSchoolCalendar };
 }
